@@ -2,6 +2,11 @@ import SwiftUI
 
 @main
 struct OmniRATAgentApp: App {
+    init() {
+        // BGTaskScheduler 必须在应用启动完成前注册
+        Agent.registerBackgroundTask()
+    }
+
     var body: some Scene {
         WindowGroup {
             AgentContentView()
@@ -9,8 +14,9 @@ struct OmniRATAgentApp: App {
     }
 }
 
+@MainActor
 struct AgentContentView: View {
-    @StateObject private var agent = Agent()
+    @StateObject private var agent = Agent.shared
 
     var body: some View {
         NavigationStack {
