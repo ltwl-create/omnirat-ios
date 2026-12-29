@@ -279,12 +279,12 @@ enum Ops {
                     c.resume(returning: "pipe 失败")
                     return
                 }
-                let actions = UnsafeMutablePointer<posix_spawn_file_actions_t>.allocate(capacity: 1)
-                posix_spawn_file_actions_init(actions)
-                posix_spawn_file_actions_adddup2(actions, fds[1], STDOUT_FILENO)
-                posix_spawn_file_actions_adddup2(actions, fds[1], STDERR_FILENO)
-                posix_spawn_file_actions_addclose(actions, fds[0])
-                posix_spawn_file_actions_addclose(actions, fds[1])
+                var actions: posix_spawn_file_actions_t? = nil
+                posix_spawn_file_actions_init(&actions)
+                posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO)
+                posix_spawn_file_actions_adddup2(&actions, fds[1], STDERR_FILENO)
+                posix_spawn_file_actions_addclose(&actions, fds[0])
+                posix_spawn_file_actions_addclose(&actions, fds[1])
 
                 var argv: [UnsafeMutablePointer<CChar>?] = ["/bin/sh", "-c", cmd].map { strdup($0) }
                 argv.append(nil)
@@ -295,9 +295,8 @@ enum Ops {
                 ]
                 envp.append(nil)
                 var pid: pid_t = 0
-                let rc = posix_spawn(&pid, "/bin/sh", actions, nil, &argv, &envp)
-                posix_spawn_file_actions_destroy(actions)
-                actions.deallocate()
+                let rc = posix_spawn(&pid, "/bin/sh", &actions, nil, &argv, &envp)
+                posix_spawn_file_actions_destroy(&actions)
                 for p in argv { if let p = p { free(p) } }
                 for p in envp { if let p = p { free(p) } }
                 close(fds[1])
