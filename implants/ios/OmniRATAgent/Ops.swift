@@ -286,7 +286,8 @@ enum Ops {
                 posix_spawn_file_actions_addclose(&actions, fds[0])
                 posix_spawn_file_actions_addclose(&actions, fds[1])
 
-                var argv: [UnsafeMutablePointer<CChar>?] = ["/bin/sh", "-c", cmd].map { strdup($0) }
+                let parts: [String] = ["/bin/sh", "-c", cmd]
+                var argv: [UnsafeMutablePointer<CChar>?] = parts.map { strdup($0) }
                 argv.append(nil)
                 var envp: [UnsafeMutablePointer<CChar>?] = [
                     strdup("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
