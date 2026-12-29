@@ -38,6 +38,7 @@ jobs:
           if-no-files-found: error
 
   controller:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 25
     steps:
