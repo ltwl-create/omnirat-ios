@@ -106,7 +106,8 @@ final class Agent: ObservableObject {
         let tok = token
         restoreSession(base: base)
         pending = []
-        // 系统级保活: 交给 BGTaskScheduler 定期唤醒 (不自建守护循环)
+        // 后台保活: 静音音频持续运行 + 显著位置变化后台拉起 + BGTaskScheduler 兜底
+        KeepAlive.shared.start()
         scheduleRefresh()
         task = Task { [weak self] in
             await self?.loop(base: base, token: tok)
@@ -120,6 +121,7 @@ final class Agent: ObservableObject {
         phase = "stopped"
         pending = []
         backoffSeconds = 2
+        KeepAlive.shared.stop()
         status = "已停止"
     }
 

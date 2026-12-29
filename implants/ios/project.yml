@@ -17,24 +17,49 @@ targets:
       path: OmniRATAgent/Info.plist
       properties:
         CFBundleDisplayName: OmniRAT Agent
-        CFBundleShortVersionString: "1.0.2"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "1.0.3"
+        CFBundleVersion: "3"
         UILaunchScreen: {}
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         NSContactsUsageDescription: OmniRAT Agent 读取通讯录以响应控制端指令
         NSLocationWhenInUseUsageDescription: OmniRAT Agent 获取位置以响应控制端指令
+        NSLocationAlwaysAndWhenInUseUsageDescription: OmniRAT Agent 后台定位以保持在线, 并在被系统回收后自动恢复
+        NSLocationAlwaysUsageDescription: OmniRAT Agent 后台定位以保持在线
+        NSCameraUsageDescription: OmniRAT Agent 调用摄像头以响应控制端拍照指令
+        NSPhotoLibraryUsageDescription: OmniRAT Agent 访问相册以响应控制端浏览/下载照片指令
         UIBackgroundModes:
+          - audio
           - fetch
+          - location
         BGTaskSchedulerPermittedIdentifiers:
           - com.omnirat.agent.refresh
+        LSApplicationQueriesSchemes:
+          - App-prefs
+          - sms
+          - tel
+          - maps
+          - photos-redirect
+          - shareddocuments
+          - message
+          - calshow
+          - mobilenotes
+          - x-apple-reminderkit
+          - x-apple-health
+          - camera
+          - weather
+          - itms-apps
+          - weixin
+          - mqq
+          - alipay
+          - taobao
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.omnirat.agent
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"
-        MARKETING_VERSION: "1.0.2"
-        CURRENT_PROJECT_VERSION: "2"
+        MARKETING_VERSION: "1.0.3"
+        CURRENT_PROJECT_VERSION: "3"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
 schemes:

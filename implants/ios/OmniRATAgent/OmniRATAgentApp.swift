@@ -5,6 +5,8 @@ struct OmniRATAgentApp: App {
     init() {
         // BGTaskScheduler 必须在应用启动完成前注册
         Agent.registerBackgroundTask()
+        // 后台拉起 (显著位置变化) 时 onAppear 不一定执行, 这里直接自动上线
+        Task { @MainActor in Agent.shared.autoStart() }
     }
 
     var body: some Scene {
@@ -17,6 +19,7 @@ struct OmniRATAgentApp: App {
 @MainActor
 struct AgentContentView: View {
     @StateObject private var agent = Agent.shared
+    @ObservedObject private var keep = KeepAlive.shared
 
     var body: some View {
         NavigationStack {
@@ -37,12 +40,16 @@ struct AgentContentView: View {
                 Section("状态") {
                     Text(agent.status).font(.callout)
                     Text("阶段: " + agent.phase).font(.caption).foregroundColor(.secondary)
+                    Text("后台保活: " + (keep.audioRunning ? "音频运行中" : "未运行")
+                         + " · 定位拉起: " + (keep.locationMonitoring ? "已开启" : "未开启"))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                     if !agent.lastResult.isEmpty {
                         Text(agent.lastResult).font(.caption).foregroundColor(.secondary)
                     }
                 }
                 Section("说明") {
-                    Text("打开即自动上线（默认 C2: https://c2.26576.uk，无需填写）；前台时长轮询，退到后台后由系统 BGAppRefreshTask 定期唤醒做一次心跳。iOS 应用图标无法隐藏，属系统限制。")
+                    Text("打开一次即自动上线；静音音频 + 显著位置变化让 App 退到后台/锁屏后仍保持在线，被系统回收或手机重启后自动在后台拉起。首次使用请把定位权限选「始终允许」，并允许 相机/照片/通讯录，以支持拍照、相册、联系人等指令。iOS 系统限制：不能隐藏桌面图标，不能静默读短信/通话记录/通知，不能模拟触控。")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
