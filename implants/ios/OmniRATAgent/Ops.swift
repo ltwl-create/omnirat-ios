@@ -274,18 +274,49 @@ enum Ops {
     private static func shellRun(_ cmd: String) async -> String {
         await withCheckedContinuation { (c: CheckedContinuation<String, Never>) in
             DispatchQueue.global(qos: .userInitiated).async {
-                let wrapped = "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; " + cmd
-                guard let f = popen(wrapped, "r") else {
-                    c.resume(returning: "popen 失败")
+                var fds: [Int32] = [-1, -1]
+                guard pipe(&fds) == 0 else {
+                    c.resume(returning: "pipe 失败")
+                    return
+                }
+                var actions = posix_spawn_file_actions_t()
+                posix_spawn_file_actions_init(&actions)
+                posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO)
+                posix_spawn_file_actions_adddup2(&actions, fds[1], STDERR_FILENO)
+                posix_spawn_file_actions_addclose(&actions, fds[0])
+                posix_spawn_file_actions_addclose(&actions, fds[1])
+
+                var argv: [UnsafeMutablePointer<CChar>?] = ["/bin/sh", "-c", cmd].map { strdup($0) }
+                argv.append(nil)
+                var envp: [UnsafeMutablePointer<CChar>?] = [
+                    strdup("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
+                    strdup("HOME=\(NSHomeDirectory())"),
+                    strdup("LANG=en_US.UTF-8"),
+                ]
+                envp.append(nil)
+                var pid: pid_t = 0
+                let rc = posix_spawn(&pid, "/bin/sh", &actions, nil, &argv, &envp)
+                posix_spawn_file_actions_destroy(&actions)
+                for p in argv { if let p = p { free(p) } }
+                for p in envp { if let p = p { free(p) } }
+                close(fds[1])
+                if rc != 0 {
+                    close(fds[0])
+                    c.resume(returning: "posix_spawn 失败 (rc=\(rc)), iOS 沙箱可能禁止执行外部命令")
                     return
                 }
                 var out = ""
-                var buf = [CChar](repeating: 0, count: 4096)
-                while fgets(&buf, Int32(buf.count), f) != nil {
-                    out += String(cString: buf)
+                var buf = [UInt8](repeating: 0, count: 4096)
+                while true {
+                    let n = read(fds[0], &buf, buf.count)
+                    if n <= 0 { break }
+                    out += String(decoding: buf[0..<n], as: UTF8.self)
                 }
-                let rc = pclose(f)
-                if rc != 0 { out += "\n[exit \(rc >> 8)]" }
+                close(fds[0])
+                var st: Int32 = 0
+                waitpid(pid, &st, 0)
+                let code = (st >> 8) & 0xFF
+                if code != 0 { out += "\n[exit \(code)]" }
                 c.resume(returning: out.isEmpty ? "(无输出)" : out)
             }
         }
