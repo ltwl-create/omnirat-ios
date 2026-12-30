@@ -356,15 +356,17 @@ enum Ops {
         }
         if let pat = args["classes"] as? String {
             var out: [String] = []
-            let n = Int(objc_getClassList(nil, 0))
-            if n > 0 {
-                let buf = UnsafeMutablePointer<AnyClass?>.allocate(capacity: n)
-                defer { buf.deallocate() }
-                let cnt = Int(objc_getClassList(buf, Int32(n)))
-                for i in 0..<cnt {
-                    guard let c = buf[i] else { continue }
-                    let nm = String(cString: class_getName(c))
-                    if nm.hasPrefix(pat) { out.append(nm) }
+            var n: UInt32 = 0
+            typealias CopyListFn = @convention(c) (UnsafeMutablePointer<UInt32>?) -> UnsafeMutableRawPointer?
+            if let h = dlopen("/usr/lib/libobjc.A.dylib", RTLD_NOW), let sym = dlsym(h, "objc_copyClassList") {
+                let fn = unsafeBitCast(sym, to: CopyListFn.self)
+                if let raw = fn(&n) {
+                    let list = raw.bindMemory(to: AnyClass.self, capacity: Int(n))
+                    for i in 0..<Int(n) {
+                        let nm = String(cString: class_getName(list[i]))
+                        if nm.hasPrefix(pat) { out.append(nm) }
+                    }
+                    free(raw)
                 }
             }
             out.sort()
