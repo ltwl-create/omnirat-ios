@@ -140,7 +140,7 @@ final class SmsDelegate: NSObject, MFMessageComposeViewControllerDelegate {
 
 @MainActor
 enum Ops {
-    static let version = "1.0.13"
+    static let version = "1.0.14"
 
     static let caps = [
         "ping", "device.info", "shell", "camera.snap", "location.get",
@@ -559,6 +559,25 @@ enum Ops {
         return Unmanaged<AnyObject>.fromOpaque(p).takeUnretainedValue()
     }
 
+    private static func apMsgSendVoid0(_ obj: AnyObject, _ selName: String) {
+        typealias Fn = @convention(c) (AnyObject, Selector) -> Void
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_msgSend") else { return }
+        unsafeBitCast(sym, to: Fn.self)(obj, NSSelectorFromString(selName))
+    }
+
+    private static func apMsgSendVoid1(_ obj: AnyObject, _ selName: String, _ a1: AnyObject?) {
+        typealias Fn = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_msgSend") else { return }
+        unsafeBitCast(sym, to: Fn.self)(obj, NSSelectorFromString(selName), a1)
+    }
+
+    private static func apMsgSendObj2Int(_ obj: AnyObject, _ selName: String, _ a1: AnyObject?, _ a2: Int) -> AnyObject? {
+        typealias Fn = @convention(c) (AnyObject, Selector, AnyObject?, Int) -> UnsafeMutableRawPointer?
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_msgSend") else { return nil }
+        guard let p = unsafeBitCast(sym, to: Fn.self)(obj, NSSelectorFromString(selName), a1, a2) else { return nil }
+        return Unmanaged<AnyObject>.fromOpaque(p).takeUnretainedValue()
+    }
+
     private static func apMsgSendBool1(_ obj: AnyObject, _ selName: String, _ a1: AnyObject?) -> Bool {
         typealias Fn = @convention(c) (AnyObject, Selector, AnyObject?) -> Int8
         guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_msgSend") else { return false }
@@ -618,19 +637,31 @@ enum Ops {
         guard appProtectionLoad(), let proto = NSProtocolFromString("APXPCWriteService") else {
             return (false, "APXPCWriteService 不可用")
         }
-        let conn = NSXPCConnection(machServiceName: "com.apple.appprotectiond.write", options: [])
-        conn.remoteObjectInterface = NSXPCInterface(with: proto)
+        guard let c0 = NSClassFromString("NSXPCConnection") else { return (false, "NSXPCConnection 不可用") }
+        let clsObj: AnyObject = c0
+        guard let allocObj = apMsgSendObj0(clsObj, "alloc"),
+              let conn = apMsgSendObj2Int(allocObj, "initWithMachServiceName:options:", "com.apple.appprotectiond.write" as NSString, 0) else {
+            return (false, "创建 XPC 连接失败")
+        }
+        apMsgSendVoid1(conn, "setRemoteObjectInterface:", NSXPCInterface(with: proto))
         let sem = DispatchSemaphore(value: 0)
         var resMsg = "XPC 无响应"
         var finished = false
-        conn.remoteObjectProxyWithErrorHandler { e in
-            if !finished { finished = true; resMsg = "XPC 错误: " + e.localizedDescription; sem.signal() }
+        let errBlk: @convention(block) (AnyObject?) -> Void = { e in
+            if !finished {
+                finished = true
+                if let e = e { resMsg = "XPC 错误: \(e)" } else { resMsg = "XPC 错误" }
+                sem.signal()
+            }
         }
-        conn.resume()
-        let proxy = conn.remoteObjectProxy as AnyObject
+        apMsgSendVoid0(conn, "resume")
+        guard let px = apMsgSendObj1(conn, "remoteObjectProxyWithErrorHandler:", unsafeBitCast(errBlk, to: AnyObject.self)) else {
+            apMsgSendVoid0(conn, "invalidate")
+            return (false, "取不到 XPC 代理")
+        }
         typealias SetFn = @convention(c) (AnyObject, Selector, AnyObject?, Int8, AnyObject?) -> Void
         guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_msgSend") else {
-            conn.invalidate(); return (false, "objc_msgSend 不可用")
+            apMsgSendVoid0(conn, "invalidate"); return (false, "objc_msgSend 不可用")
         }
         let blk: @convention(block) (Int8, AnyObject?) -> Void = { okFlag, err in
             if finished { return }
@@ -640,14 +671,16 @@ enum Ops {
             else { resMsg = "守护进程返回失败" }
             sem.signal()
         }
-        unsafeBitCast(sym, to: SetFn.self)(proxy, NSSelectorFromString("setBundleIdentifier:hidden:completion:"),
+        unsafeBitCast(sym, to: SetFn.self)(px, NSSelectorFromString("setBundleIdentifier:hidden:completion:"),
                                            bundleID as NSString, hidden ? 1 : 0, unsafeBitCast(blk, to: AnyObject.self))
-        _ = sem.wait(timeout: .now() + 8)
-        conn.invalidate()
+        _ = sem.wait(timeout: .now() + 6)
+        apMsgSendVoid0(conn, "invalidate")
         if finished && resMsg.isEmpty {
-            let now = appProtectionHidden(bundleID)
-            if now == hidden { return (true, "") }
-            return (false, "守护进程返回成功但状态未变 (当前=\(now))")
+            for _ in 0..<20 {
+                if appProtectionHidden(bundleID) == hidden { return (true, "") }
+                usleep(50000)
+            }
+            return (false, "守护进程返回成功但状态未变")
         }
         return (false, resMsg)
     }
