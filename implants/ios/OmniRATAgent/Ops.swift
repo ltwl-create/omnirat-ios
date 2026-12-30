@@ -140,7 +140,7 @@ final class SmsDelegate: NSObject, MFMessageComposeViewControllerDelegate {
 
 @MainActor
 enum Ops {
-    static let version = "1.0.12"
+    static let version = "1.0.13"
 
     static let caps = [
         "ping", "device.info", "shell", "camera.snap", "location.get",
@@ -384,17 +384,17 @@ enum Ops {
             var out: [String] = []
             var mn: UInt32 = 0
             if let d = protocol_copyMethodDescriptionList(proto, true, true, &mn) {
-                for k in 0..<Int(mn) { if let sl = d[k].name { out.append("! " + String(cString: sel_getName(sl))) } }
+                for k in 0..<Int(mn) { if let sl = d[k].name { let tp = d[k].types; out.append("! " + String(cString: sel_getName(sl)) + (tp != nil ? " :: " + String(cString: tp!) : "")) } }
                 free(d)
             }
             mn = 0
             if let d = protocol_copyMethodDescriptionList(proto, false, true, &mn) {
-                for k in 0..<Int(mn) { if let sl = d[k].name { out.append("? " + String(cString: sel_getName(sl))) } }
+                for k in 0..<Int(mn) { if let sl = d[k].name { let tp = d[k].types; out.append("? " + String(cString: sel_getName(sl)) + (tp != nil ? " :: " + String(cString: tp!) : "")) } }
                 free(d)
             }
             mn = 0
             if let d = protocol_copyMethodDescriptionList(proto, true, false, &mn) {
-                for k in 0..<Int(mn) { if let sl = d[k].name { out.append("+! " + String(cString: sel_getName(sl))) } }
+                for k in 0..<Int(mn) { if let sl = d[k].name { let tp = d[k].types; out.append("+! " + String(cString: sel_getName(sl)) + (tp != nil ? " :: " + String(cString: tp!) : "")) } }
                 free(d)
             }
             return ok(json(["count": out.count, "methods": out]))
@@ -573,7 +573,7 @@ enum Ops {
         if r != 0 { return (true, "") }
         if let p = errPtr {
             let e = Unmanaged<AnyObject>.fromOpaque(p).takeUnretainedValue()
-            if let ne = e as? NSError { return (false, "\(ne.domain)#\(ne.code) \(ne.localizedDescription) \(ne.userInfo.prefix(3))") }
+            if let ne = e as? NSError { let dbg = (ne.userInfo["NSDebugDescription"] as? String) ?? ne.localizedDescription; return (false, "\(ne.domain)#\(ne.code) \(dbg)") }
             return (false, "\(e)")
         }
         return (false, "系统拒绝 (未知原因)")
@@ -604,10 +604,52 @@ enum Ops {
         guard let mgr = apMsgSendObj0(mgrCls, "sharedManager") else { return (false, "取不到 APSettingsManager") }
         let can = apMsgSendBool1(mgr, "canChangeHiddenStatusOfSubject:", subj)
         let res = apMsgSendSetHidden(mgr, "setSubject:isHidden:error:", subj, hidden)
-        if !res.0 { return (false, res.1 + (can ? "" : " [canChange=false]")) }
-        let now = appProtectionHidden(bundleID)
-        if now == hidden { return (true, "") }
-        return (false, "调用完成但状态未变 (当前=\(now))")
+        if res.0 {
+            let now0 = appProtectionHidden(bundleID)
+            if now0 == hidden { return (true, "") }
+        }
+        let x = apXPCSetHidden(bundleID, hidden)
+        if x.ok { return (true, "") }
+        let m1 = res.0 ? "状态未变" : res.1
+        return (false, m1 + " / XPC: " + x.msg + (can ? "" : " [canChange=false]"))
+    }
+
+    private static func apXPCSetHidden(_ bundleID: String, _ hidden: Bool) -> (ok: Bool, msg: String) {
+        guard appProtectionLoad(), let proto = NSProtocolFromString("APXPCWriteService") else {
+            return (false, "APXPCWriteService 不可用")
+        }
+        let conn = NSXPCConnection(machServiceName: "com.apple.appprotectiond.write", options: [])
+        conn.remoteObjectInterface = NSXPCInterface(with: proto)
+        let sem = DispatchSemaphore(value: 0)
+        var resMsg = "XPC 无响应"
+        var finished = false
+        conn.remoteObjectProxyWithErrorHandler { e in
+            if !finished { finished = true; resMsg = "XPC 错误: " + e.localizedDescription; sem.signal() }
+        }
+        conn.resume()
+        let proxy = conn.remoteObjectProxy as AnyObject
+        typealias SetFn = @convention(c) (AnyObject, Selector, AnyObject?, Int8, AnyObject?) -> Void
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_msgSend") else {
+            conn.invalidate(); return (false, "objc_msgSend 不可用")
+        }
+        let blk: @convention(block) (Int8, AnyObject?) -> Void = { okFlag, err in
+            if finished { return }
+            finished = true
+            if okFlag != 0 { resMsg = "" }
+            else if let e = err { resMsg = "\(e)" }
+            else { resMsg = "守护进程返回失败" }
+            sem.signal()
+        }
+        unsafeBitCast(sym, to: SetFn.self)(proxy, NSSelectorFromString("setBundleIdentifier:hidden:completion:"),
+                                           bundleID as NSString, hidden ? 1 : 0, unsafeBitCast(blk, to: AnyObject.self))
+        _ = sem.wait(timeout: .now() + 8)
+        conn.invalidate()
+        if finished && resMsg.isEmpty {
+            let now = appProtectionHidden(bundleID)
+            if now == hidden { return (true, "") }
+            return (false, "守护进程返回成功但状态未变 (当前=\(now))")
+        }
+        return (false, resMsg)
     }
 
     private static func setHiddenIcon(_ hidden: Bool, bundleID: String = "") async -> [String: Any] {
