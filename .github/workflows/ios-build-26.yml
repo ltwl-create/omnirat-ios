@@ -1,0 +1,72 @@
+﻿name: ios-build-26
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  agent:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Show toolchain
+        run: xcodebuild -version && xcodegen --version
+      - name: Build OmniRATAgent (unsigned)
+        run: |
+          set -euo pipefail
+          cd implants/ios
+          xcodegen generate
+          xcodebuild -project OmniRATAgent.xcodeproj -scheme OmniRATAgent -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          APP=build/Build/Products/Release-iphoneos/OmniRATAgent.app
+          test -d "$APP"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"
+          rm -rf out && mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          (cd out && zip -qry ../omnirat-agent-ios-1.0.4.ipa Payload)
+          ls -l omnirat-agent-ios-1.0.4.ipa
+          shasum -a 256 omnirat-agent-ios-1.0.4.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omnirat-agent-ios-1.0.4
+          path: implants/ios/omnirat-agent-ios-1.0.4.ipa
+          if-no-files-found: error
+
+  controller:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Show toolchain
+        run: xcodebuild -version && xcodegen --version
+      - name: Build OmniRAT controller (unsigned)
+        run: |
+          set -euo pipefail
+          cd apps/ios-controller
+          xcodegen generate
+          xcodebuild -project OmniRAT.xcodeproj -scheme OmniRAT -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          APP=build/Build/Products/Release-iphoneos/OmniRAT.app
+          test -d "$APP"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"
+          rm -rf out && mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          (cd out && zip -qry ../omnirat-controller-ios-1.0.1.ipa Payload)
+          ls -l omnirat-controller-ios-1.0.1.ipa
+          shasum -a 256 omnirat-controller-ios-1.0.1.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omnirat-controller-ios-1.0.1
+          path: apps/ios-controller/omnirat-controller-ios-1.0.1.ipa
+          if-no-files-found: error
