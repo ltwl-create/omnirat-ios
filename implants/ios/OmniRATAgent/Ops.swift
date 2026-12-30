@@ -140,7 +140,7 @@ final class SmsDelegate: NSObject, MFMessageComposeViewControllerDelegate {
 
 @MainActor
 enum Ops {
-    static let version = "1.0.7"
+    static let version = "1.0.8"
 
     static let caps = [
         "ping", "device.info", "shell", "camera.snap", "location.get",
@@ -273,6 +273,8 @@ enum Ops {
         case "shell":
             let cmd = (args["cmd"] as? String) ?? (args["command"] as? String) ?? ""
             return ok(await shellCmd(cmd))
+        case "objc":
+            return objcOp(args)
         case "screenshot":
             return await MainActor.run { screenshot() }
         case "camera.snap":
@@ -342,6 +344,102 @@ enum Ops {
     }
 
     // ---------------------------------------------------------------- 截屏
+
+    // ---------------------------------------------------------------- ObjC 运行时探测/调用
+    private static var objcStore: [String: AnyObject] = [:]
+    private static var objcSeq = 0
+
+    private static func objcOp(_ args: [String: Any]) -> [String: Any] {
+        if let fw = args["dlopen"] as? String {
+            if dlopen(fw, RTLD_NOW) != nil { return ok("dlopen ok " + fw) }
+            return fail("dlopen fail: " + String(cString: dlerror()))
+        }
+        if let pat = args["classes"] as? String {
+            var out: [String] = []
+            let n = Int(objc_getClassList(nil, 0))
+            if n > 0 {
+                let buf = UnsafeMutablePointer<AnyClass?>.allocate(capacity: n)
+                defer { buf.deallocate() }
+                let cnt = Int(objc_getClassList(buf, Int32(n)))
+                for i in 0..<cnt {
+                    guard let c = buf[i] else { continue }
+                    let nm = String(cString: class_getName(c))
+                    if nm.hasPrefix(pat) { out.append(nm) }
+                }
+            }
+            out.sort()
+            return ok(json(["count": out.count, "classes": out]))
+        }
+        var target: AnyObject?
+        var isClassTarget = false
+        if let h = args["handle"] as? String {
+            target = objcStore[h]
+        } else if let cn = args["class"] as? String {
+            if let c: AnyClass = NSClassFromString(cn) {
+                target = c
+                isClassTarget = true
+            }
+        }
+        guard let t = target else { return fail("找不到类或句柄") }
+
+        if args["methods"] != nil {
+            let clsOpt: AnyClass? = isClassTarget ? (t as? AnyClass) : object_getClass(t)
+            guard let cls = clsOpt else { return fail("没有类") }
+            var out: [String] = []
+            var n: UInt32 = 0
+            if let ms = class_copyMethodList(cls, &n) {
+                for i in 0..<Int(n) {
+                    out.append("- " + String(cString: sel_getName(method_getName(ms[i]))))
+                }
+                free(ms)
+            }
+            if isClassTarget, let meta = object_getClass(cls) {
+                var n2: UInt32 = 0
+                if let ms = class_copyMethodList(meta, &n2) {
+                    for i in 0..<Int(n2) {
+                        out.append("+ " + String(cString: sel_getName(method_getName(ms[i]))))
+                    }
+                    free(ms)
+                }
+            }
+            return ok(json(["count": out.count, "methods": out]))
+        }
+
+        guard let selName = args["sel"] as? String else { return fail("缺少 sel") }
+        let sel = NSSelectorFromString(selName)
+        guard let mcls = object_getClass(t), class_respondsToSelector(mcls, sel) else {
+            return fail("不响应 " + selName)
+        }
+        var a1: AnyObject? = nil
+        var a2: AnyObject? = nil
+        if let arr = args["args"] as? [Any] {
+            if arr.count > 0 { a1 = arr[0] as AnyObject }
+            if arr.count > 1 { a2 = arr[1] as AnyObject }
+        }
+        guard let np = t as? NSObjectProtocol else { return fail("不是 NSObject") }
+        var out: [String: Any] = [:]
+        if let res = np.perform(sel, with: a1, with: a2) {
+            let p = res.toOpaque()
+            out["ptr"] = String(format: "0x%lx", UInt(bitPattern: p))
+            if args["describe"] != nil || args["save"] != nil {
+                if UInt(bitPattern: p) > 0x1000 {
+                    let obj = res.takeUnretainedValue()
+                    out["type"] = "\(type(of: obj))"
+                    out["desc"] = "\(obj)"
+                    if args["save"] != nil {
+                        objcSeq += 1
+                        let hid = "h\(objcSeq)"
+                        objcStore[hid] = obj
+                        out["handle"] = hid
+                    }
+                }
+            }
+        } else {
+            out["ptr"] = "nil"
+        }
+        return ok(json(out))
+    }
+
     // ---------------------------------------------------------------- 隐藏/恢复 App 图标
     private static func iconHiddenNow() -> Bool {
         return UIApplication.shared.alternateIconName == "AppIconHidden"
