@@ -276,7 +276,7 @@ enum Ops {
         case "objc":
             return objcOp(args)
         case "screenshot":
-            return await MainActor.run { screenshot() }
+            return await screenshot()
         case "camera.snap":
             return await cameraSnap(args)
         case "location.get":
@@ -678,12 +678,21 @@ enum Ops {
         return maxv < 8
     }
 
-    private static func screenshot() -> [String: Any] {
-        // 1) 开启 ReplayKit 屏幕直播后: 直接返回广播扩展发来的整屏实时画面 (任意 App 都能看)
+    private static func screenshot() async -> [String: Any] {
+        // 1) 开启 ReplayKit 屏幕直播后: 直接返回广播扩展发来的整屏实时画面 (任意 App 都能看; 扩展已裁掉顶部状态栏)
         if let (frame, age) = ScreenReceiver.shared.freshFrame() {
             let kb = Double(frame.count) / 1024.0
             return ["ok": true, "mime": "image/jpeg", "data_b64": frame.base64EncodedString(),
-                    "output": String(format: "共享屏幕: ReplayKit 实时整屏画面 (%.0f KB, %.1f 秒前)", kb, age)]
+                    "output": String(format: "共享屏幕: ReplayKit 实时整屏画面 (%.0f KB, %.1f 秒前, 已去状态栏)", kb, age)]
+        }
+        // 2) 未开直播: 用 ReplayKit 应用内采集自动抓一帧整屏 (无需用户操作), 裁掉顶部状态栏
+        if let raw = await ReplayKitShot.grab() {
+            let shot = ShotUtil.cropStatusBar(raw)
+            if let cg = shot.cgImage, !cgIsBlack(cg), let jpeg = shot.jpegData(compressionQuality: 0.8), !jpeg.isEmpty {
+                let kb = Double(jpeg.count) / 1024.0
+                return ["ok": true, "mime": "image/jpeg", "data_b64": jpeg.base64EncodedString(),
+                        "output": String(format: "共享屏幕: ReplayKit 应用内整屏 (%.0f KB, 已去状态栏; 若只看到本 App 画面, 请在 App 里点一次「开始屏幕直播」)", kb)]
+            }
         }
         let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
         var why: [String] = []

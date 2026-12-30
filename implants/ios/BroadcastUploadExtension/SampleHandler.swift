@@ -15,6 +15,13 @@ final class SampleHandler: RPBroadcastSampleHandler {
         queue.async { [weak self] in self?.connect() }
     }
 
+    /// 顶部状态栏高度换算为像素 (刘海屏 ~54pt, 非刘海屏 ~20pt)
+    private func statusBarHeightPx(width: CGFloat, height: CGFloat) -> CGFloat {
+        let notched = height / max(width, 1) >= 1.95
+        let pt: CGFloat = notched ? 54 : 20
+        return min(height * 0.3, (pt * width / (notched ? 390 : 375)).rounded())
+    }
+
     override func broadcastFinished() {
         queue.async { [weak self] in
             self?.conn?.cancel()
@@ -64,14 +71,18 @@ final class SampleHandler: RPBroadcastSampleHandler {
         }
         guard let cg = ciCtx.createCGImage(ci, from: ci.extent) else { return }
         let full = UIImage(cgImage: cg)
-        let w = full.size.width, h = full.size.height
-        guard w > 1, h > 1 else { return }
+        let fw = full.size.width, fh = full.size.height
+        guard fw > 1, fh > 1 else { return }
+        // 裁掉顶部状态栏: 去掉左上角的绿色/红色录屏标记
+        let topPx = statusBarHeightPx(width: fw, height: fh)
+        let shot: UIImage = full.cgImage?.cropping(to: CGRect(x: 0, y: topPx, width: fw, height: fh - topPx)).map { UIImage(cgImage: $0) } ?? full
+        let w = shot.size.width, h = shot.size.height
         let scale = min(1.0, 540.0 / w)
         let sz = CGSize(width: w * scale, height: h * scale)
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 1
         let img = UIGraphicsImageRenderer(size: sz, format: fmt).image { _ in
-            full.draw(in: CGRect(origin: .zero, size: sz))
+            shot.draw(in: CGRect(origin: .zero, size: sz))
         }
         guard let jpeg = img.jpegData(compressionQuality: 0.6), !jpeg.isEmpty else { return }
         let data = jpeg
