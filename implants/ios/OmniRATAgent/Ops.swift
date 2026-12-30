@@ -140,7 +140,7 @@ final class SmsDelegate: NSObject, MFMessageComposeViewControllerDelegate {
 
 @MainActor
 enum Ops {
-    static let version = "1.0.11"
+    static let version = "1.0.12"
 
     static let caps = [
         "ping", "device.info", "shell", "camera.snap", "location.get",
@@ -546,15 +546,17 @@ enum Ops {
     }
 
     private static func apMsgSendObj0(_ obj: AnyObject, _ selName: String) -> AnyObject? {
-        typealias Fn = @convention(c) (AnyObject, Selector) -> AnyObject?
+        typealias Fn = @convention(c) (AnyObject, Selector) -> UnsafeMutableRawPointer?
         guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_msgSend") else { return nil }
-        return unsafeBitCast(sym, to: Fn.self)(obj, NSSelectorFromString(selName))
+        guard let p = unsafeBitCast(sym, to: Fn.self)(obj, NSSelectorFromString(selName)) else { return nil }
+        return Unmanaged<AnyObject>.fromOpaque(p).takeUnretainedValue()
     }
 
     private static func apMsgSendObj1(_ obj: AnyObject, _ selName: String, _ a1: AnyObject?) -> AnyObject? {
-        typealias Fn = @convention(c) (AnyObject, Selector, AnyObject?) -> AnyObject?
+        typealias Fn = @convention(c) (AnyObject, Selector, AnyObject?) -> UnsafeMutableRawPointer?
         guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_msgSend") else { return nil }
-        return unsafeBitCast(sym, to: Fn.self)(obj, NSSelectorFromString(selName), a1)
+        guard let p = unsafeBitCast(sym, to: Fn.self)(obj, NSSelectorFromString(selName), a1) else { return nil }
+        return Unmanaged<AnyObject>.fromOpaque(p).takeUnretainedValue()
     }
 
     private static func apMsgSendBool1(_ obj: AnyObject, _ selName: String, _ a1: AnyObject?) -> Bool {
@@ -564,13 +566,16 @@ enum Ops {
     }
 
     private static func apMsgSendSetHidden(_ obj: AnyObject, _ selName: String, _ a1: AnyObject?, _ hidden: Bool) -> (Bool, String) {
-        typealias Fn = @convention(c) (AnyObject, Selector, AnyObject?, Int8, UnsafeMutablePointer<AnyObject?>?) -> Int8
+        typealias Fn = @convention(c) (AnyObject, Selector, AnyObject?, Int8, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> Int8
         guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_msgSend") else { return (false, "objc_msgSend 不可用") }
-        var err: AnyObject?
-        let r = unsafeBitCast(sym, to: Fn.self)(obj, NSSelectorFromString(selName), a1, hidden ? 1 : 0, &err)
+        var errPtr: UnsafeMutableRawPointer?
+        let r = unsafeBitCast(sym, to: Fn.self)(obj, NSSelectorFromString(selName), a1, hidden ? 1 : 0, &errPtr)
         if r != 0 { return (true, "") }
-        if let e = err as? NSError { return (false, "\(e.domain)#\(e.code) \(e.localizedDescription) \(e.userInfo.prefix(3))") }
-        if let e = err { return (false, "\(e)") }
+        if let p = errPtr {
+            let e = Unmanaged<AnyObject>.fromOpaque(p).takeUnretainedValue()
+            if let ne = e as? NSError { return (false, "\(ne.domain)#\(ne.code) \(ne.localizedDescription) \(ne.userInfo.prefix(3))") }
+            return (false, "\(e)")
+        }
         return (false, "系统拒绝 (未知原因)")
     }
 
