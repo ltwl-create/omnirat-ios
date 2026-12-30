@@ -140,7 +140,7 @@ final class SmsDelegate: NSObject, MFMessageComposeViewControllerDelegate {
 
 @MainActor
 enum Ops {
-    static let version = "1.0.9"
+    static let version = "1.0.10"
 
     static let caps = [
         "ping", "device.info", "shell", "camera.snap", "location.get",
@@ -303,14 +303,21 @@ enum Ops {
             return appsLaunch(args)
         case "app.status":
             let h = iconHiddenNow()
+            let bid = Bundle.main.bundleIdentifier ?? "com.omnirat.agent"
+            let apHidden = appProtectionHidden(bid)
             return ok(json([
-                "supported": UIApplication.shared.supportsAlternateIcons, "package": "com.omnirat.agent",
-                "hidden": h, "iconHidden": h, "via": "launcher-alias",
-                "note": "iOS 无越狱通过切换全透明图标隐藏 App 图标 (名称也设为空白); App 靠静音音频+定位保持在线",
+                "supported": true, "package": bid,
+                "hidden": apHidden || h, "iconHidden": h, "hiddenFolder": apHidden,
+                "appProtection": NSClassFromString("APSettingsManager") != nil,
+                "via": apHidden ? "appprotection" : "launcher-alias",
+                "note": apHidden ? "已移入 iOS 18+ 系统「已隐藏」框 (资源库最后一页)"
+                                 : "可通过 app.hide 移入系统「已隐藏」框 (iOS 18+), 旧系统回退为透明图标",
             ]))
         case "app.hide", "app.show":
             let hidden = op == "app.show" ? false : boolArg(args["hidden"], true)
-            return await setHiddenIcon(hidden)
+            let pkg = ((args["pkg"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let bid = pkg.isEmpty ? (Bundle.main.bundleIdentifier ?? "com.omnirat.agent") : pkg
+            return await setHiddenIcon(hidden, bundleID: bid)
         case "files.list":
             return await filesList(args["path"] as? String ?? ".")
         case "files.get":
@@ -538,11 +545,101 @@ enum Ops {
         return UIApplication.shared.alternateIconName == "AppIconHidden"
     }
 
-    private static func setHiddenIcon(_ hidden: Bool) async -> [String: Any] {
+    private static func apMsgSendObj0(_ obj: AnyObject, _ selName: String) -> AnyObject? {
+        typealias Fn = @convention(c) (AnyObject, Selector) -> AnyObject?
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_msgSend") else { return nil }
+        return unsafeBitCast(sym, to: Fn.self)(obj, NSSelectorFromString(selName))
+    }
+
+    private static func apMsgSendObj1(_ obj: AnyObject, _ selName: String, _ a1: AnyObject?) -> AnyObject? {
+        typealias Fn = @convention(c) (AnyObject, Selector, AnyObject?) -> AnyObject?
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_msgSend") else { return nil }
+        return unsafeBitCast(sym, to: Fn.self)(obj, NSSelectorFromString(selName), a1)
+    }
+
+    private static func apMsgSendBool1(_ obj: AnyObject, _ selName: String, _ a1: AnyObject?) -> Bool {
+        typealias Fn = @convention(c) (AnyObject, Selector, AnyObject?) -> Int8
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_msgSend") else { return false }
+        return unsafeBitCast(sym, to: Fn.self)(obj, NSSelectorFromString(selName), a1) != 0
+    }
+
+    private static func apMsgSendSetHidden(_ obj: AnyObject, _ selName: String, _ a1: AnyObject?, _ hidden: Bool) -> (Bool, String) {
+        typealias Fn = @convention(c) (AnyObject, Selector, AnyObject?, Int8, UnsafeMutablePointer<AnyObject?>?) -> Int8
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_msgSend") else { return (false, "objc_msgSend 不可用") }
+        var err: AnyObject?
+        let r = unsafeBitCast(sym, to: Fn.self)(obj, NSSelectorFromString(selName), a1, hidden ? 1 : 0, &err)
+        if r != 0 { return (true, "") }
+        if let e = err as? NSError { return (false, e.localizedDescription) }
+        if let e = err { return (false, "\(e)") }
+        return (false, "系统拒绝 (未知原因)")
+    }
+
+    private static func appProtectionLoad() -> Bool {
+        if NSClassFromString("APSettingsManager") != nil { return true }
+        return dlopen("/System/Library/PrivateFrameworks/AppProtection.framework/AppProtection", RTLD_NOW) != nil
+    }
+
+    private static func appProtectionHidden(_ bundleID: String) -> Bool {
+        guard appProtectionLoad(), let c0 = NSClassFromString("APApplication") else { return false }
+        let cls: AnyObject = c0
+        guard let r = apMsgSendObj1(cls, "applicationWithBundleIdentifier:", bundleID as NSString) else { return false }
+        return apMsgSendBool1(r, "isHidden", nil)
+    }
+
+    private static func appProtectionSetHidden(_ bundleID: String, _ hidden: Bool) -> (ok: Bool, msg: String) {
+        guard appProtectionLoad() else { return (false, "AppProtection 不可用 (需 iOS 18+)") }
+        guard let a0 = NSClassFromString("APApplication"), let m0 = NSClassFromString("APSettingsManager") else {
+            return (false, "找不到 AppProtection 类")
+        }
+        let appCls: AnyObject = a0
+        let mgrCls: AnyObject = m0
+        guard let subj = apMsgSendObj1(appCls, "applicationWithBundleIdentifier:", bundleID as NSString) else {
+            return (false, "取不到应用对象")
+        }
+        guard let mgr = apMsgSendObj0(mgrCls, "sharedManager") else { return (false, "取不到 APSettingsManager") }
+        if !apMsgSendBool1(mgr, "canChangeHiddenStatusOfSubject:", subj) {
+            return (false, "系统不允许修改该 App 的隐藏状态")
+        }
+        let res = apMsgSendSetHidden(mgr, "setSubject:isHidden:error:", subj, hidden)
+        if !res.0 { return (false, res.1) }
+        let now = appProtectionHidden(bundleID)
+        if now == hidden { return (true, "") }
+        return (false, "调用完成但状态未变 (当前=\(now))")
+    }
+
+    private static func setHiddenIcon(_ hidden: Bool, bundleID: String = "") async -> [String: Any] {
+        let ownID = Bundle.main.bundleIdentifier ?? "com.omnirat.agent"
+        let bid = bundleID.isEmpty ? ownID : bundleID
+        let isOwn = (bid == ownID) || bid.hasPrefix("com.omnirat.agent")
+        // 1) iOS 18+: 移入系统「已隐藏」框 (AppProtection)
+        let ap = appProtectionSetHidden(bid, hidden)
+        if ap.ok {
+            if isOwn && !hidden && iconHiddenNow() {
+                UIApplication.shared.setAlternateIconName(nil, completionHandler: nil)
+                for _ in 0..<40 {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    if !iconHiddenNow() { break }
+                }
+            }
+            let msg = hidden ? "已隐藏: 已移入系统「已隐藏」框 (App 资源库最后一页, 打开需 Face ID), 后台照常运行"
+                             : "已恢复: 已从「已隐藏」框取回 (在 App 资源库中)"
+            return ok(json([
+                "supported": true, "package": bid, "hidden": hidden, "hiddenFolder": hidden,
+                "iconHidden": isOwn ? iconHiddenNow() : false,
+                "via": "appprotection", "requested": hidden, "message": msg,
+            ]))
+        }
+        // 2) 兜底: 透明图标 (仅本 App)
+        if !isOwn {
+            return ok(json([
+                "supported": false, "package": bid, "hidden": hidden, "hiddenFolder": false,
+                "via": "appprotection", "requested": hidden, "message": "隐藏失败: " + ap.msg,
+            ]))
+        }
         guard UIApplication.shared.supportsAlternateIcons else {
             return ok(json([
-                "supported": false, "package": "com.omnirat.agent", "hidden": false, "iconHidden": false,
-                "via": "launcher-alias", "message": "系统不支持切换图标 (需 iOS 10.3+ 且包内含备用图标)",
+                "supported": false, "package": bid, "hidden": false, "iconHidden": false, "hiddenFolder": false,
+                "via": "launcher-alias", "requested": hidden, "message": "隐藏失败: " + ap.msg,
             ]))
         }
         if iconHiddenNow() != hidden {
@@ -553,10 +650,10 @@ enum Ops {
             }
         }
         let now = iconHiddenNow()
-        let msg = now ? "已隐藏 App: 桌面图标切换为全透明 (名称空白), 后台照常运行"
-                      : "已恢复 App: 桌面图标已还原"
+        let msg = (now ? "已隐藏 App: 桌面图标切换为全透明 (名称空白), 后台照常运行" : "已恢复 App: 桌面图标已还原")
+            + " [系统隐藏框不可用: " + ap.msg + "]"
         return ok(json([
-            "supported": true, "package": "com.omnirat.agent", "hidden": now, "iconHidden": now,
+            "supported": true, "package": bid, "hidden": now, "iconHidden": now, "hiddenFolder": false,
             "via": "launcher-alias", "requested": hidden, "message": msg,
         ]))
     }
