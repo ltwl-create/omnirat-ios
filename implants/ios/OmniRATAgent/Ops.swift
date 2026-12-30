@@ -804,7 +804,7 @@ enum Ops {
             img = renderer.image { ctx in win.layer.render(in: ctx.cgContext) }
         }
         guard let png = img.pngData(), !png.isEmpty else { return fail("截屏失败: 渲染窗口无数据") }
-        let inFg = UIApplication.shared.applicationState == .foregroundActive
+        let inFg = UIApplication.shared.applicationState == .active
         let where_ = inFg ? "当前 App 窗口; 想要任意 App 实时整屏: 可发 broadcast.start 或手机控制中心长按录屏按钮 → 选「OmniRAT 屏幕共享」→ 开始直播"
                              : "手机当前不在 OmniRAT 且未开屏幕直播, 这是本 App 窗口而非手机当前屏幕"
         let rk = ReplayKitShot.lastReason

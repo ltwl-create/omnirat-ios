@@ -115,7 +115,7 @@ final class ReplayKitShot {
             ReplayKitShot.lastReason = "startCapture 失败: " + err
         } else if waitRes == .timedOut {
             var bg = false
-            DispatchQueue.main.sync { bg = UIApplication.shared.applicationState != .foregroundActive }
+            DispatchQueue.main.sync { bg = UIApplication.shared.applicationState != .active }
             ReplayKitShot.lastReason = bg ? "App 在后台, ReplayKit 应用内采集不出帧 (需开屏幕直播)" : "startCapture \(maxWait)s 内没有收到画面"
         } else {
             ReplayKitShot.lastReason = "startCapture 没有回调"
