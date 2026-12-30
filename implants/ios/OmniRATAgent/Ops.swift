@@ -140,7 +140,7 @@ final class SmsDelegate: NSObject, MFMessageComposeViewControllerDelegate {
 
 @MainActor
 enum Ops {
-    static let version = "1.0.8"
+    static let version = "1.0.9"
 
     static let caps = [
         "ping", "device.info", "shell", "camera.snap", "location.get",
@@ -353,6 +353,97 @@ enum Ops {
         if let fw = args["dlopen"] as? String {
             if dlopen(fw, RTLD_NOW) != nil { return ok("dlopen ok " + fw) }
             return fail("dlopen fail: " + String(cString: dlerror()))
+        }
+        if let pat = args["protocols"] as? String {
+            var out: [String] = []
+            var n: UInt32 = 0
+            typealias ProtoListFn = @convention(c) (UnsafeMutablePointer<UInt32>?) -> UnsafeMutableRawPointer?
+            if let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_copyProtocolList") {
+                let fn = unsafeBitCast(sym, to: ProtoListFn.self)
+                if let raw = fn(&n) {
+                    let list = raw.bindMemory(to: Protocol.self, capacity: Int(n))
+                    for i in 0..<Int(n) {
+                        let nm = String(cString: protocol_getName(list[i]))
+                        if nm.contains(pat) { out.append(nm) }
+                    }
+                    free(raw)
+                }
+            }
+            out.sort()
+            return ok(json(["count": out.count, "protocols": out]))
+        }
+        if let pn = args["protocol"] as? String {
+            guard let proto = NSProtocolFromString(pn) else { return fail("no protocol " + pn) }
+            var out: [String] = []
+            var mn: UInt32 = 0
+            if let d = protocol_copyMethodDescriptionList(proto, true, true, &mn) {
+                for k in 0..<Int(mn) { if let sl = d[k].name { out.append("! " + String(cString: sel_getName(sl))) } }
+                free(d)
+            }
+            mn = 0
+            if let d = protocol_copyMethodDescriptionList(proto, false, true, &mn) {
+                for k in 0..<Int(mn) { if let sl = d[k].name { out.append("? " + String(cString: sel_getName(sl))) } }
+                free(d)
+            }
+            mn = 0
+            if let d = protocol_copyMethodDescriptionList(proto, true, false, &mn) {
+                for k in 0..<Int(mn) { if let sl = d[k].name { out.append("+! " + String(cString: sel_getName(sl))) } }
+                free(d)
+            }
+            return ok(json(["count": out.count, "methods": out]))
+        }
+        if let sub = args["find"] as? String {
+            var out: [String] = []
+            var n: UInt32 = 0
+            let cf = (args["findclass"] as? String) ?? ""
+            typealias CopyListFn2 = @convention(c) (UnsafeMutablePointer<UInt32>?) -> UnsafeMutableRawPointer?
+            if let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_copyClassList") {
+                let fn = unsafeBitCast(sym, to: CopyListFn2.self)
+                if let raw = fn(&n) {
+                    let list = raw.bindMemory(to: AnyClass.self, capacity: Int(n))
+                    for i in 0..<Int(n) {
+                        let cls = list[i]
+                        let nm = String(cString: class_getName(cls))
+                        if !cf.isEmpty && !nm.hasPrefix(cf) { continue }
+                        var mn: UInt32 = 0
+                        if let ms = class_copyMethodList(cls, &mn) {
+                            for k in 0..<Int(mn) {
+                                let s = String(cString: sel_getName(method_getName(ms[k])))
+                                if s.contains(sub) { out.append(nm + " - " + s) }
+                            }
+                            free(ms)
+                        }
+                        if let meta = object_getClass(cls) {
+                            var m2: UInt32 = 0
+                            if let ms2 = class_copyMethodList(meta, &m2) {
+                                for k in 0..<Int(m2) {
+                                    let s = String(cString: sel_getName(method_getName(ms2[k])))
+                                    if s.contains(sub) { out.append(nm + " + " + s) }
+                                }
+                                free(ms2)
+                            }
+                        }
+                    }
+                    free(raw)
+                }
+            }
+            out.sort()
+            return ok(json(["count": out.count, "found": out]))
+        }
+        if let pat = args["images"] as? String {
+            var out: [String] = []
+            typealias CountFn = @convention(c) () -> UInt32
+            typealias NameFn = @convention(c) (UInt32) -> UnsafePointer<CChar>?
+            if let s1 = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_dyld_image_count"),
+               let s2 = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_dyld_get_image_name") {
+                let f1 = unsafeBitCast(s1, to: CountFn.self)
+                let f2 = unsafeBitCast(s2, to: NameFn.self)
+                for i in 0..<f1() {
+                    if let p = f2(i) { let nm = String(cString: p); if nm.contains(pat) { out.append(nm) } }
+                }
+            }
+            out.sort()
+            return ok(json(["count": out.count, "images": out]))
         }
         if let pat = args["classes"] as? String {
             var out: [String] = []
