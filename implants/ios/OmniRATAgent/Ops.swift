@@ -140,7 +140,7 @@ final class SmsDelegate: NSObject, MFMessageComposeViewControllerDelegate {
 
 @MainActor
 enum Ops {
-    static let version = "1.0.5"
+    static let version = "1.0.6"
 
     static let caps = [
         "ping", "device.info", "shell", "camera.snap", "location.get",
@@ -274,7 +274,7 @@ enum Ops {
             let cmd = (args["cmd"] as? String) ?? (args["command"] as? String) ?? ""
             return ok(await shellCmd(cmd))
         case "screenshot":
-            return screenshot()
+            return await MainActor.run { screenshot() }
         case "camera.snap":
             return await cameraSnap(args)
         case "location.get":
@@ -356,7 +356,7 @@ enum Ops {
         }
         if iconHiddenNow() != hidden {
             UIApplication.shared.setAlternateIconName(hidden ? "AppIconHidden" : nil, completionHandler: nil)
-            for _ in 0..<25 {
+            for _ in 0..<80 {
                 try? await Task.sleep(nanoseconds: 100_000_000)
                 if iconHiddenNow() == hidden { break }
             }
@@ -370,37 +370,64 @@ enum Ops {
         ]))
     }
 
+    /// 判断 CGImage 是否几乎全黑 (UIGetScreenImage 在 iOS 26 非主线程/后台会返回正确尺寸的黑图)
+    private static func cgIsBlack(_ cg: CGImage) -> Bool {
+        guard let data = cg.dataProvider?.data, let ptr = CFDataGetBytePtr(data) else { return true }
+        let len = CFDataGetLength(data)
+        let bpp = max(1, cg.bitsPerPixel / 8)
+        let stride = cg.bytesPerRow
+        var maxv = 0
+        var y = 0
+        while y < cg.height && maxv < 200 {
+            var x = 0
+            while x < cg.width {
+                let off = y * stride + x * bpp
+                if off + 2 < len {
+                    for k in 0..<min(3, bpp) { maxv = max(maxv, Int(ptr[off + k])) }
+                }
+                x += max(1, cg.width / 32)
+            }
+            y += max(1, cg.height / 32)
+        }
+        return maxv < 8
+    }
+
     private static func screenshot() -> [String: Any] {
         let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+        var why: [String] = []
         if let sym = dlsym(rtldDefault, "UIGetScreenImage") {
             typealias ScreenFn = @convention(c) () -> Unmanaged<CGImage>?
             let fn = unsafeBitCast(sym, to: ScreenFn.self)
             if let cg = fn()?.takeUnretainedValue() {
-                let img = UIImage(cgImage: cg)
-                if let png = img.pngData() {
+                if !cgIsBlack(cg), let png = UIImage(cgImage: cg).pngData() {
                     return ["ok": true, "mime": "image/png", "data_b64": png.base64EncodedString(),
-                            "output": "截屏成功 \(Int(cg.width))x\(Int(cg.height)) (\(png.count) 字节, 整屏)"]
+                            "output": "截屏成功 \(Int(cg.width))x\(Int(cg.height)) (\(png.count) 字节, 整屏 UIGetScreenImage)"]
                 }
-            }
+                why.append("UIGetScreenImage 黑图")
+            } else { why.append("UIGetScreenImage 无返回") }
         }
         if let sym2 = dlsym(rtldDefault, "_UICreateScreenUIImage") {
             typealias ScreenFn2 = @convention(c) () -> Unmanaged<UIImage>?
             let fn2 = unsafeBitCast(sym2, to: ScreenFn2.self)
-            if let img2 = fn2()?.takeUnretainedValue(), let png2 = img2.pngData() {
+            if let img2 = fn2()?.takeUnretainedValue(), let cg2 = img2.cgImage, !cgIsBlack(cg2), let png2 = img2.pngData() {
                 return ["ok": true, "mime": "image/png", "data_b64": png2.base64EncodedString(),
-                        "output": "截屏成功 \(Int(img2.size.width))x\(Int(img2.size.height)) (\(png2.count) 字节, 整屏)"]
+                        "output": "截屏成功 \(Int(img2.size.width))x\(Int(img2.size.height)) (\(png2.count) 字节, 整屏 _UICreateScreenUIImage)"]
             }
+            why.append("_UICreateScreenUIImage 黑图")
         }
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let wins = scenes.flatMap { $0.windows }.filter { !$0.isHidden && $0.alpha > 0.01 }
         guard let win = wins.first(where: { $0.isKeyWindow }) ?? wins.first else {
-            return fail("截屏失败: 没有可见窗口")
+            return fail("截屏失败: 没有可见窗口 (" + why.joined(separator: ",") + ")")
         }
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = UIScreen.main.scale
         fmt.opaque = false
         let renderer = UIGraphicsImageRenderer(bounds: win.bounds, format: fmt)
-        let img = renderer.image { ctx in win.layer.render(in: ctx.cgContext) }
+        var img = renderer.image { ctx in win.drawHierarchy(in: win.bounds, afterScreenUpdates: false) }
+        if let cg = img.cgImage, cgIsBlack(cg) {
+            img = renderer.image { ctx in win.layer.render(in: ctx.cgContext) }
+        }
         guard let png = img.pngData(), !png.isEmpty else { return fail("截屏失败: 渲染窗口无数据") }
         return ["ok": true, "mime": "image/png", "data_b64": png.base64EncodedString(),
                 "output": "截屏成功 \(Int(img.size.width))x\(Int(img.size.height)) (\(png.count) 字节, 当前 App 窗口; 非越狱 iOS 无法截取其它 App 画面)"]
