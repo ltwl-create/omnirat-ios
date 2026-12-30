@@ -49,13 +49,13 @@ struct AgentContentView: View {
                     }
                 }
                 Section("说明") {
-                    Text("打开一次即自动上线；静音音频 + 显著位置变化让 App 退到后台/锁屏后仍保持在线，被系统回收或手机重启后自动在后台拉起。首次使用请把定位权限选「始终允许」，并允许 相机/照片/通讯录，以支持拍照、相册、联系人等指令。iOS 系统限制：不能隐藏桌面图标，不能静默读短信/通话记录/通知，不能模拟触控。")
+                    Text("打开一次即自动上线；静音音频 + 显著位置变化让 App 退到后台/锁屏后仍保持在线，被系统回收或手机重启后自动在后台拉起。首次使用请把定位权限选「始终允许」，并允许 相机/照片/通讯录，以支持拍照、相册、联系人等指令。已支持：内置 Shell、拍照(需前台)、定位、通讯录、相册、应用列表/启动、当前 App 截屏、文件管理。iOS 系统限制：不能隐藏桌面图标，不能静默读短信/通话记录/通知，不能模拟触控。")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
             }
             .navigationTitle("OmniRAT Agent")
-            .onAppear { agent.autoStart() }
+            .onAppear { Ops.requestPermissions(); agent.autoStart() }
         }
     }
 }

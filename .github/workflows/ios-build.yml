@@ -1,4 +1,4 @@
-name: ios-build
+﻿name: ios-build
 on:
   push:
   workflow_dispatch:
@@ -28,13 +28,13 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"
           rm -rf out && mkdir -p out/Payload
           cp -R "$APP" out/Payload/
-          (cd out && zip -qry ../omnirat-agent-ios-1.0.3.ipa Payload)
-          ls -l omnirat-agent-ios-1.0.3.ipa
-          shasum -a 256 omnirat-agent-ios-1.0.3.ipa
+          (cd out && zip -qry ../omnirat-agent-ios-1.0.4.ipa Payload)
+          ls -l omnirat-agent-ios-1.0.4.ipa
+          shasum -a 256 omnirat-agent-ios-1.0.4.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: omnirat-agent-ios-1.0.3
-          path: implants/ios/omnirat-agent-ios-1.0.3.ipa
+          name: omnirat-agent-ios-1.0.4
+          path: implants/ios/omnirat-agent-ios-1.0.4.ipa
           if-no-files-found: error
 
   controller:

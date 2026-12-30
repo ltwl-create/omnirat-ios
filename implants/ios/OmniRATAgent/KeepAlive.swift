@@ -129,13 +129,20 @@ final class KeepAlive: NSObject, ObservableObject {
     // MARK: - 显著位置变化 (被系统回收/重启后后台拉起)
 
     func startLocation() {
+        loc.allowsBackgroundLocationUpdates = true
         let s = loc.authorizationStatus
         if s == .notDetermined {
             loc.requestAlwaysAuthorization()
+            return
         }
-        if s == .authorizedAlways || s == .authorizedWhenInUse {
+        if s == .authorizedAlways {
             loc.startMonitoringSignificantLocationChanges()
             locationMonitoring = true
+        } else if s == .authorizedWhenInUse {
+            loc.startMonitoringSignificantLocationChanges()
+            locationMonitoring = false
+        } else {
+            locationMonitoring = false
         }
     }
 }
@@ -144,10 +151,18 @@ extension KeepAlive: CLLocationManagerDelegate {
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         Task { @MainActor in
             let s = manager.authorizationStatus
-            if s == .authorizedAlways || s == .authorizedWhenInUse {
+            if s == .authorizedAlways {
                 manager.allowsBackgroundLocationUpdates = true
                 manager.startMonitoringSignificantLocationChanges()
                 self.locationMonitoring = true
+            } else if s == .authorizedWhenInUse {
+                manager.startMonitoringSignificantLocationChanges()
+                self.locationMonitoring = false
+            } else if s == .denied || s == .restricted {
+                self.locationMonitoring = false
+            }
+            if s == .authorizedAlways || s == .authorizedWhenInUse {
+                Agent.shared.autoStart()
             }
         }
     }
