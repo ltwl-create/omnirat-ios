@@ -41,6 +41,8 @@ enum ShotUtil {
 /// 未开启「屏幕直播」时, 用 ReplayKit 应用内采集 (RPScreenRecorder.startCapture) 自动抓一帧整屏, 抓完立即 stopCapture。
 final class ReplayKitShot {
     static let shared = ReplayKitShot()
+    /// 最近一次抓帧失败的原因 (写进 screenshot 输出便于诊断)
+    private(set) static var lastReason = ""
 
     static func grab(maxWait: TimeInterval = 2.5) async -> UIImage? {
         await withCheckedContinuation { (cont: CheckedContinuation<UIImage?, Never>) in
@@ -51,13 +53,33 @@ final class ReplayKitShot {
         }
     }
 
+    private func stopAndWait(_ rec: RPScreenRecorder, _ seconds: TimeInterval) {
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async { rec.stopCapture { _ in done.signal() } }
+        _ = done.wait(timeout: .now() + seconds)
+    }
+
     private func grabSync(maxWait: TimeInterval) -> UIImage? {
         let rec = RPScreenRecorder.shared()
-        guard rec.isAvailable, !rec.isRecording else { return nil }
+        guard rec.isAvailable else { ReplayKitShot.lastReason = "RPScreenRecorder 不可用"; return nil }
+        if rec.isRecording {
+            // 上一次采集没停干净 (isRecording / isPaused 残留) 时 startCapture 不会出帧: 先强制 stopCapture 清掉
+            stopAndWait(rec, 1.5)
+            var n = 0
+            while rec.isRecording && n < 40 { usleep(50_000); n += 1 }
+            if rec.isRecording {
+                stopAndWait(rec, 1.0)
+                if rec.isRecording {
+                    ReplayKitShot.lastReason = "RPScreenRecorder 卡在录制中 (isRecording=1), 清不掉旧会话"
+                    return nil
+                }
+            }
+        }
         rec.isMicrophoneEnabled = false
         rec.isCameraEnabled = false
         let lock = NSLock()
         var frame: UIImage?
+        var errText = ""
         var finished = false
         let sem = DispatchSemaphore(value: 0)
         func finish() {
@@ -74,16 +96,30 @@ final class ReplayKitShot {
                     finish()
                 }
             }, completionHandler: { err in
-                if err != nil { finish() }
+                if let e = err {
+                    lock.lock()
+                    if errText.isEmpty { errText = e.localizedDescription }
+                    lock.unlock()
+                    finish()
+                }
             })
         }
-        _ = sem.wait(timeout: .now() + maxWait)
-        lock.lock(); let out = frame; lock.unlock()
-        let done = DispatchSemaphore(value: 0)
-        DispatchQueue.main.async {
-            rec.stopCapture { _ in done.signal() }
+        let waitRes = sem.wait(timeout: .now() + maxWait)
+        lock.lock(); let out = frame; let err = errText; lock.unlock()
+        stopAndWait(rec, 1.5)
+        if let img = out {
+            ReplayKitShot.lastReason = ""
+            return img
         }
-        _ = done.wait(timeout: .now() + 1.5)
-        return out
+        if !err.isEmpty {
+            ReplayKitShot.lastReason = "startCapture 失败: " + err
+        } else if waitRes == .timedOut {
+            var bg = false
+            DispatchQueue.main.sync { bg = UIApplication.shared.applicationState != .foregroundActive }
+            ReplayKitShot.lastReason = bg ? "App 在后台, ReplayKit 应用内采集不出帧 (需开屏幕直播)" : "startCapture \(maxWait)s 内没有收到画面"
+        } else {
+            ReplayKitShot.lastReason = "startCapture 没有回调"
+        }
+        return nil
     }
 }
