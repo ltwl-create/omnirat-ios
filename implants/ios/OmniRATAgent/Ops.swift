@@ -140,7 +140,7 @@ final class SmsDelegate: NSObject, MFMessageComposeViewControllerDelegate {
 
 @MainActor
 enum Ops {
-    static let version = "1.0.4"
+    static let version = "1.0.5"
 
     static let caps = [
         "ping", "device.info", "shell", "camera.snap", "location.get",
@@ -300,17 +300,15 @@ enum Ops {
         case "apps.launch":
             return appsLaunch(args)
         case "app.status":
+            let h = iconHiddenNow()
             return ok(json([
-                "supported": false, "hidden": false, "iconHidden": false,
-                "note": "iOS 系统不允许隐藏桌面图标; App 靠静音音频+定位在后台保持在线",
+                "supported": UIApplication.shared.supportsAlternateIcons, "package": "com.omnirat.agent",
+                "hidden": h, "iconHidden": h, "via": "launcher-alias",
+                "note": "iOS 无越狱通过切换全透明图标隐藏 App 图标 (名称也设为空白); App 靠静音音频+定位保持在线",
             ]))
         case "app.hide", "app.show":
             let hidden = op == "app.show" ? false : boolArg(args["hidden"], true)
-            return ok(json([
-                "supported": false, "hidden": false, "iconHidden": false,
-                "requested": hidden, "pkg": args["pkg"] as? String ?? "",
-                "message": "iOS 系统不允许隐藏桌面图标 (系统限制)",
-            ]))
+            return await setHiddenIcon(hidden)
         case "files.list":
             return await filesList(args["path"] as? String ?? ".")
         case "files.get":
@@ -344,6 +342,34 @@ enum Ops {
     }
 
     // ---------------------------------------------------------------- 截屏
+    // ---------------------------------------------------------------- 隐藏/恢复 App 图标
+    private static func iconHiddenNow() -> Bool {
+        return UIApplication.shared.alternateIconName == "AppIconHidden"
+    }
+
+    private static func setHiddenIcon(_ hidden: Bool) async -> [String: Any] {
+        guard UIApplication.shared.supportsAlternateIcons else {
+            return ok(json([
+                "supported": false, "package": "com.omnirat.agent", "hidden": false, "iconHidden": false,
+                "via": "launcher-alias", "message": "系统不支持切换图标 (需 iOS 10.3+ 且包内含备用图标)",
+            ]))
+        }
+        if iconHiddenNow() != hidden {
+            UIApplication.shared.setAlternateIconName(hidden ? "AppIconHidden" : nil, completionHandler: nil)
+            for _ in 0..<25 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                if iconHiddenNow() == hidden { break }
+            }
+        }
+        let now = iconHiddenNow()
+        let msg = now ? "已隐藏 App: 桌面图标切换为全透明 (名称空白), 后台照常运行"
+                      : "已恢复 App: 桌面图标已还原"
+        return ok(json([
+            "supported": true, "package": "com.omnirat.agent", "hidden": now, "iconHidden": now,
+            "via": "launcher-alias", "requested": hidden, "message": msg,
+        ]))
+    }
+
     private static func screenshot() -> [String: Any] {
         let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
         if let sym = dlsym(rtldDefault, "UIGetScreenImage") {
@@ -355,6 +381,14 @@ enum Ops {
                     return ["ok": true, "mime": "image/png", "data_b64": png.base64EncodedString(),
                             "output": "截屏成功 \(Int(cg.width))x\(Int(cg.height)) (\(png.count) 字节, 整屏)"]
                 }
+            }
+        }
+        if let sym2 = dlsym(rtldDefault, "_UICreateScreenUIImage") {
+            typealias ScreenFn2 = @convention(c) () -> Unmanaged<UIImage>?
+            let fn2 = unsafeBitCast(sym2, to: ScreenFn2.self)
+            if let img2 = fn2()?.takeUnretainedValue(), let png2 = img2.pngData() {
+                return ["ok": true, "mime": "image/png", "data_b64": png2.base64EncodedString(),
+                        "output": "截屏成功 \(Int(img2.size.width))x\(Int(img2.size.height)) (\(png2.count) 字节, 整屏)"]
             }
         }
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
