@@ -140,7 +140,7 @@ final class SmsDelegate: NSObject, MFMessageComposeViewControllerDelegate {
 
 @MainActor
 enum Ops {
-    static let version = "1.0.10"
+    static let version = "1.0.11"
 
     static let caps = [
         "ping", "device.info", "shell", "camera.snap", "location.get",
@@ -569,7 +569,7 @@ enum Ops {
         var err: AnyObject?
         let r = unsafeBitCast(sym, to: Fn.self)(obj, NSSelectorFromString(selName), a1, hidden ? 1 : 0, &err)
         if r != 0 { return (true, "") }
-        if let e = err as? NSError { return (false, e.localizedDescription) }
+        if let e = err as? NSError { return (false, "\(e.domain)#\(e.code) \(e.localizedDescription) \(e.userInfo.prefix(3))") }
         if let e = err { return (false, "\(e)") }
         return (false, "系统拒绝 (未知原因)")
     }
@@ -597,11 +597,9 @@ enum Ops {
             return (false, "取不到应用对象")
         }
         guard let mgr = apMsgSendObj0(mgrCls, "sharedManager") else { return (false, "取不到 APSettingsManager") }
-        if !apMsgSendBool1(mgr, "canChangeHiddenStatusOfSubject:", subj) {
-            return (false, "系统不允许修改该 App 的隐藏状态")
-        }
+        let can = apMsgSendBool1(mgr, "canChangeHiddenStatusOfSubject:", subj)
         let res = apMsgSendSetHidden(mgr, "setSubject:isHidden:error:", subj, hidden)
-        if !res.0 { return (false, res.1) }
+        if !res.0 { return (false, res.1 + (can ? "" : " [canChange=false]")) }
         let now = appProtectionHidden(bundleID)
         if now == hidden { return (true, "") }
         return (false, "调用完成但状态未变 (当前=\(now))")
